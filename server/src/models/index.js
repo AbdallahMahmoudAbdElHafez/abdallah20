@@ -1,6 +1,6 @@
 
 import _sequelizePkg from 'sequelize';
-const { Sequelize } = _sequelizePkg;
+const { Sequelize, QueryTypes } = _sequelizePkg;
 import mysql2 from 'mysql2';
 import { env } from '../config/env.js';
 import ProductModel from './product.model.js';
@@ -98,6 +98,45 @@ const sequelize = new Sequelize(env.db.name, env.db.user, env.db.pass, {
     idle: 10000,
   },
 });
+
+// Prevent TiDB Cloud Serverless from jumping AUTO_INCREMENT IDs by +4000 on node restarts
+if (env.db.ssl) {
+  const getNextSequentialId = async (model, pkAttr, transaction) => {
+    const rawTable = model.getTableName();
+    const tableName = typeof rawTable === 'string' ? rawTable : rawTable.tableName;
+    const pkField = model.rawAttributes[pkAttr]?.field || pkAttr;
+    const [row] = await sequelize.query(
+      `SELECT COALESCE(MAX(\`${pkField}\`), 0) + 1 AS nextId FROM \`${tableName}\``,
+      { transaction, type: QueryTypes.SELECT }
+    );
+    return Number(row?.nextId || 1);
+  };
+
+  sequelize.addHook('beforeCreate', async (instance, options) => {
+    const model = instance.constructor;
+    const pkAttr = model.primaryKeyAttribute;
+    if (!pkAttr || !model.rawAttributes[pkAttr]?.autoIncrement) return;
+    if (instance.getDataValue(pkAttr) != null) return;
+
+    const nextId = await getNextSequentialId(model, pkAttr, options.transaction);
+    instance.setDataValue(pkAttr, nextId);
+  });
+
+  sequelize.addHook('beforeBulkCreate', async (instances, options) => {
+    if (!instances || instances.length === 0) return;
+    const model = instances[0].constructor;
+    const pkAttr = model.primaryKeyAttribute;
+    if (!pkAttr || !model.rawAttributes[pkAttr]?.autoIncrement) return;
+    if (instances.every((inst) => inst.getDataValue(pkAttr) != null)) return;
+
+    let nextId = await getNextSequentialId(model, pkAttr, options.transaction);
+    for (const inst of instances) {
+      if (inst.getDataValue(pkAttr) == null) {
+        inst.setDataValue(pkAttr, nextId++);
+      }
+    }
+  });
+}
 
 // تعريف الموديلات
 const Product = ProductModel(sequelize);
