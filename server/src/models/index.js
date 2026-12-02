@@ -88,6 +88,9 @@ const sequelize = new Sequelize(env.db.name, env.db.user, env.db.pass, {
           minVersion: 'TLSv1.2',
           rejectUnauthorized: true,
         },
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10000,
+        connectTimeout: 20000,
       }
     : {},
   logging: false,
@@ -95,7 +98,21 @@ const sequelize = new Sequelize(env.db.name, env.db.user, env.db.pass, {
     max: env.isVercel ? 5 : 10,
     min: 0,
     acquire: 30000,
-    idle: 10000,
+    idle: env.isVercel ? 5000 : 10000,
+    evict: 1000,
+  },
+  retry: {
+    max: 3,
+    match: [
+      /ECONNRESET/,
+      /ETIMEDOUT/,
+      /EPIPE/,
+      /PROTOCOL_CONNECTION_LOST/,
+      /Connection lost/i,
+      /closed state/i,
+      /SequelizeConnectionError/,
+      /SequelizeConnectionTimedOutError/,
+    ],
   },
 });
 
