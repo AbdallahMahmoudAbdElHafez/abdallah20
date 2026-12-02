@@ -69,6 +69,7 @@ export async function createReverseJournalEntry({
     const originalEntry = await JournalEntry.findOne({
       where: { reference_type_id: origRefType.id, reference_id: originalRefId },
       include: [{ model: JournalEntryLine, as: 'lines' }],
+      order: [['id', 'DESC']],
       transaction: t
     });
 

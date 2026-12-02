@@ -100,16 +100,47 @@ const sequelize = new Sequelize(env.db.name, env.db.user, env.db.pass, {
 });
 
 // Prevent TiDB Cloud Serverless from jumping AUTO_INCREMENT IDs by +4000 on node restarts
+// AND never reuse a deleted row's ID (persisted via id_sequences table)
 if (env.db.ssl) {
-  const getNextSequentialId = async (model, pkAttr, transaction) => {
+  let seqTableReady = false;
+  const ensureSeqTable = async (transaction) => {
+    if (seqTableReady) return;
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS \`id_sequences\` (
+        \`table_name\` VARCHAR(100) NOT NULL PRIMARY KEY,
+        \`last_id\` BIGINT NOT NULL DEFAULT 0
+      )`,
+      { transaction }
+    );
+    seqTableReady = true;
+  };
+
+  const reserveSequentialIds = async (model, pkAttr, count, transaction) => {
+    await ensureSeqTable(transaction);
     const rawTable = model.getTableName();
     const tableName = typeof rawTable === 'string' ? rawTable : rawTable.tableName;
     const pkField = model.rawAttributes[pkAttr]?.field || pkAttr;
-    const [row] = await sequelize.query(
-      `SELECT COALESCE(MAX(\`${pkField}\`), 0) + 1 AS nextId FROM \`${tableName}\``,
+
+    const [maxRow] = await sequelize.query(
+      `SELECT COALESCE(MAX(\`${pkField}\`), 0) AS maxId FROM \`${tableName}\``,
       { transaction, type: QueryTypes.SELECT }
     );
-    return Number(row?.nextId || 1);
+    const [seqRow] = await sequelize.query(
+      `SELECT \`last_id\` AS lastId FROM \`id_sequences\` WHERE \`table_name\` = ? FOR UPDATE`,
+      { replacements: [tableName], transaction, type: QueryTypes.SELECT }
+    );
+
+    const currentMax = Math.max(Number(maxRow?.maxId || 0), Number(seqRow?.lastId || 0));
+    const startId = currentMax + 1;
+    const endId = currentMax + count;
+
+    await sequelize.query(
+      `INSERT INTO \`id_sequences\` (\`table_name\`, \`last_id\`) VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE \`last_id\` = GREATEST(\`last_id\`, VALUES(\`last_id\`))`,
+      { replacements: [tableName, endId], transaction }
+    );
+
+    return startId;
   };
 
   sequelize.addHook('beforeCreate', async (instance, options) => {
@@ -118,7 +149,7 @@ if (env.db.ssl) {
     if (!pkAttr || !model.rawAttributes[pkAttr]?.autoIncrement) return;
     if (instance.getDataValue(pkAttr) != null) return;
 
-    const nextId = await getNextSequentialId(model, pkAttr, options.transaction);
+    const nextId = await reserveSequentialIds(model, pkAttr, 1, options.transaction);
     instance.setDataValue(pkAttr, nextId);
   });
 
@@ -127,13 +158,12 @@ if (env.db.ssl) {
     const model = instances[0].constructor;
     const pkAttr = model.primaryKeyAttribute;
     if (!pkAttr || !model.rawAttributes[pkAttr]?.autoIncrement) return;
-    if (instances.every((inst) => inst.getDataValue(pkAttr) != null)) return;
+    const missing = instances.filter((inst) => inst.getDataValue(pkAttr) == null);
+    if (missing.length === 0) return;
 
-    let nextId = await getNextSequentialId(model, pkAttr, options.transaction);
-    for (const inst of instances) {
-      if (inst.getDataValue(pkAttr) == null) {
-        inst.setDataValue(pkAttr, nextId++);
-      }
+    let nextId = await reserveSequentialIds(model, pkAttr, missing.length, options.transaction);
+    for (const inst of missing) {
+      inst.setDataValue(pkAttr, nextId++);
     }
   });
 }
