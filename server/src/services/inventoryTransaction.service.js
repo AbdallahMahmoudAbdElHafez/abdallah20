@@ -36,6 +36,11 @@ class InventoryTransactionService {
   }
 
   static async create(data, options = {}) {
+    if (!options.transaction) {
+      return await sequelize.transaction(async (t) => {
+        return await this.create(data, { ...options, transaction: t });
+      });
+    }
     const { ProductType } = await import("../models/index.js");
     const product = await Product.findByPk(data.product_id, {
       include: [{ model: ProductType, as: "type" }],
@@ -424,6 +429,11 @@ class InventoryTransactionService {
   }
 
   static async remove(id, options = {}) {
+    if (!options.transaction) {
+      return await sequelize.transaction(async (t) => {
+        return await this.remove(id, { ...options, transaction: t });
+      });
+    }
     const trx = await InventoryTransaction.findByPk(id, {
       include: [{ model: InventoryTransactionBatches, as: "transaction_batches" }],
       ...options

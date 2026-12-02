@@ -37,6 +37,25 @@ class InventoryTransactionController {
     }
     static async remove(req, res, next) {
         try {
+            const existing = await InventoryTransactionService.getById(req.params.id);
+            if (!existing) return response.notFound(res, "Transaction not found");
+
+            const protectedSources = [
+                "sales_invoice",
+                "sales_return",
+                "purchase_invoice",
+                "purchase_return",
+                "issue_voucher",
+                "issue_voucher_return",
+                "transfer",
+            ];
+            if (protectedSources.includes(existing.source_type)) {
+                return res.status(400).json({
+                    message:
+                        "لا يمكن حذف حركة مخزون مرتبطة بمستند (فاتورة / مرتجع / إذن صرف / تحويل) مباشرة. يرجى التعديل أو الحذف من المستند الأصلي.",
+                });
+            }
+
             await InventoryTransactionService.remove(req.params.id);
             return response.ok(res, { message: "Deleted successfully" });
         } catch (err) {
