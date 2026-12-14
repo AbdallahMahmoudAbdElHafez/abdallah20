@@ -88,6 +88,32 @@ export default function SalesInvoicePaymentsManager({ invoiceId, invoice }) {
         }
     };
 
+    const getDefaultAccountId = () => {
+        const shippingBy = (invoiceData?.shipping_by || "").trim();
+        let target = null;
+
+        if (shippingBy.includes("شركة") && shippingBy.includes("شحن")) {
+            target = accounts.find((a) => a.name?.includes("خزينة شركة الشحن"));
+        } else if (shippingBy.includes("أمازون") || shippingBy.includes("امازون")) {
+            target = accounts.find(
+                (a) => a.name?.includes("خزينة أمازون") || a.name?.includes("خزينة امازون")
+            );
+        } else {
+            target =
+                accounts.find((a) => (a.name || "").trim().toLowerCase() === "qnb") ||
+                accounts.find((a) => (a.name || "").toLowerCase().includes("qnb"));
+        }
+
+        return target ? target.id : "";
+    };
+
+    const getDefaultPaymentDate = () => {
+        if (invoiceData?.invoice_date) {
+            return String(invoiceData.invoice_date).slice(0, 10);
+        }
+        return new Date().toISOString().split("T")[0];
+    };
+
     const handleOpenDialog = (payment = null) => {
         if (payment) {
             setIsEditing(true);
@@ -109,9 +135,9 @@ export default function SalesInvoicePaymentsManager({ invoiceId, invoice }) {
                 id: "",
                 sales_invoice_id: invoiceId,
                 amount: remainingAmount > 0 ? remainingAmount : "",
-                payment_date: new Date().toISOString().split("T")[0],
+                payment_date: getDefaultPaymentDate(),
                 payment_method: "cash",
-                account_id: "", // Should be selected by user
+                account_id: getDefaultAccountId(),
                 note: "",
                 cheque_details: {
                     bank_name: ""
