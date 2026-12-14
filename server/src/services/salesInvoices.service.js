@@ -4,6 +4,61 @@ const { Op } = _sequelizePkg;
 import InventoryTransactionService from './inventoryTransaction.service.js';
 import crmExportService from './crmExport.service.js';
 
+
+async function computeCogsBreakdown({ items, fifoBatchesMap, itemsForCost, productMap, inventoryAccounts, FIFOCostService, transaction }) {
+    const costsByType = {};
+    let totalCost = 0;
+
+    const addCostToAccount = (productId, costAmount) => {
+        if (costAmount <= 0) return;
+        const product = productMap.get(Number(productId));
+        const typeId = product ? Number(product.type_id) : null;
+        let accountId = inventoryAccounts.DEFAULT;
+        if (typeId === 1) accountId = inventoryAccounts.FINISHED_GOODS;
+        else if (typeId === 2) accountId = inventoryAccounts.RAW_MATERIALS;
+        else if (typeId === 3) accountId = inventoryAccounts.WIP;
+        costsByType[accountId] = (costsByType[accountId] || 0) + costAmount;
+        totalCost += costAmount;
+    };
+
+    // Prefer pre-deduction FIFO batches so post-deduction remaining stock never causes false shortages
+    if (fifoBatchesMap && fifoBatchesMap.size > 0) {
+        for (const item of items) {
+            const batches = fifoBatchesMap.get(item.id);
+            if (batches && batches.length > 0) {
+                const itemCost = batches.reduce(
+                    (sum, b) => sum + (Number(b.quantity) || 0) * (Number(b.costPerUnit) || 0),
+                    0
+                );
+                addCostToAccount(item.product_id, itemCost);
+            } else {
+                const product = productMap.get(Number(item.product_id));
+                const costPrice = product ? Number(product.cost_price) : 0;
+                const qty = Number(item.quantity) + Number(item.bonus || 0);
+                addCostToAccount(item.product_id, qty * costPrice);
+            }
+        }
+        return { totalCost, costsByType };
+    }
+
+    try {
+        const { itemCosts } = await FIFOCostService.calculateFIFOCostForItems(itemsForCost, transaction);
+        for (const itemCost of itemCosts) {
+            addCostToAccount(itemCost.product_id, Number(itemCost.cost) || 0);
+        }
+    } catch (error) {
+        console.error('JE Error: COGS FIFO Calculation Failed:', error.message);
+        for (const item of items) {
+            const product = productMap.get(Number(item.product_id));
+            const costPrice = product ? Number(product.cost_price) : 0;
+            const qty = Number(item.quantity) + Number(item.bonus || 0);
+            addCostToAccount(item.product_id, qty * costPrice);
+        }
+    }
+
+    return { totalCost, costsByType };
+}
+
 export default {
     getAll: async (params = {}) => {
         const { month, year } = params;
@@ -411,61 +466,15 @@ export default {
                         });
                         const productMap = new Map(products.map(p => [p.id, p]));
 
-                        let costsByType = {};
-                        let totalCost = 0;
-
-                        try {
-                            const { totalCost: fifoCost, itemCosts } = await FIFOCostService.calculateFIFOCostForItems(
-                                itemsForCost,
-                                transaction
-                            );
-                            totalCost = fifoCost;
-
-                            // Group costs by product type
-                            for (const itemCost of itemCosts) {
-                                const product = productMap.get(Number(itemCost.product_id));
-                                const typeId = product ? Number(product.type_id) : null;
-
-                                // Reference from provided table:
-                                // 110: مخزون تام الصنع (asset, parent 49)
-                                // 111: مخزون أولي (asset, parent 49)
-                                // 109: تحت التشغيل (asset, parent 49)
-                                let accountId = INVENTORY_ACCOUNTS.DEFAULT;
-                                if (typeId === 1) accountId = INVENTORY_ACCOUNTS.FINISHED_GOODS;
-                                else if (typeId === 2) accountId = INVENTORY_ACCOUNTS.RAW_MATERIALS;
-                                else if (typeId === 3) accountId = INVENTORY_ACCOUNTS.WIP;
-
-                                console.log(`Product ID: ${itemCost.product_id}, Type ID: ${typeId}, Resolved Account ID: ${accountId}`);
-
-                                if (!costsByType[accountId]) {
-                                    costsByType[accountId] = 0;
-                                }
-                                costsByType[accountId] += Number(itemCost.cost) || 0;
-                            }
-                        } catch (error) {
-                            console.error('JE Error: COGS FIFO Calculation Failed:', error.message);
-                            // Fallback to product cost_price
-                            for (const item of createdItems) {
-                                const product = productMap.get(Number(item.product_id));
-                                const costPrice = product ? Number(product.cost_price) : 0;
-                                if (costPrice > 0) {
-                                    const qty = Number(item.quantity) + Number(item.bonus || 0);
-                                    const itemCost = qty * costPrice;
-                                    totalCost += itemCost;
-
-                                    const typeId = product ? Number(product.type_id) : null;
-                                    let accountId = INVENTORY_ACCOUNTS.DEFAULT;
-                                    if (typeId === 1) accountId = INVENTORY_ACCOUNTS.FINISHED_GOODS;
-                                    else if (typeId === 2) accountId = INVENTORY_ACCOUNTS.RAW_MATERIALS;
-                                    else if (typeId === 3) accountId = INVENTORY_ACCOUNTS.WIP;
-
-                                    if (!costsByType[accountId]) {
-                                        costsByType[accountId] = 0;
-                                    }
-                                    costsByType[accountId] += itemCost;
-                                }
-                            }
-                        }
+                        const { totalCost, costsByType } = await computeCogsBreakdown({
+                            items: createdItems,
+                            fifoBatchesMap,
+                            itemsForCost,
+                            productMap,
+                            inventoryAccounts: INVENTORY_ACCOUNTS,
+                            FIFOCostService,
+                            transaction
+                        });
 
                         if (totalCost > 0) {
                             try {
@@ -870,41 +879,15 @@ export default {
                         });
                         const productMap = new Map(products.map(p => [p.id, p]));
 
-                        let costsByType = {};
-                        let totalCost = 0;
-
-                        try {
-                            const { totalCost: fifoCost, itemCosts } = await FIFOCostService.calculateFIFOCostForItems(itemsForCost, transaction);
-                            totalCost = fifoCost;
-                            for (const itemCost of itemCosts) {
-                                const product = productMap.get(Number(itemCost.product_id));
-                                const typeId = product ? Number(product.type_id) : null;
-                                let accountId = INVENTORY_ACCOUNTS.DEFAULT;
-                                if (typeId === 1) accountId = INVENTORY_ACCOUNTS.FINISHED_GOODS;
-                                else if (typeId === 2) accountId = INVENTORY_ACCOUNTS.RAW_MATERIALS;
-                                else if (typeId === 3) accountId = INVENTORY_ACCOUNTS.WIP;
-
-                                if (!costsByType[accountId]) costsByType[accountId] = 0;
-                                costsByType[accountId] += Number(itemCost.cost) || 0;
-                            }
-                        } catch (error) {
-                            for (const item of processedItems) {
-                                const product = productMap.get(Number(item.product_id));
-                                const costPrice = product ? Number(product.cost_price) : 0;
-                                if (costPrice > 0) {
-                                    const qty = Number(item.quantity) + Number(item.bonus || 0);
-                                    const itemCost = qty * costPrice;
-                                    totalCost += itemCost;
-                                    const typeId = product ? Number(product.type_id) : null;
-                                    let accountId = INVENTORY_ACCOUNTS.DEFAULT;
-                                    if (typeId === 1) accountId = INVENTORY_ACCOUNTS.FINISHED_GOODS;
-                                    else if (typeId === 2) accountId = INVENTORY_ACCOUNTS.RAW_MATERIALS;
-                                    else if (typeId === 3) accountId = INVENTORY_ACCOUNTS.WIP;
-                                    if (!costsByType[accountId]) costsByType[accountId] = 0;
-                                    costsByType[accountId] += itemCost;
-                                }
-                            }
-                        }
+                        const { totalCost, costsByType } = await computeCogsBreakdown({
+                            items: processedItems,
+                            fifoBatchesMap,
+                            itemsForCost,
+                            productMap,
+                            inventoryAccounts: INVENTORY_ACCOUNTS,
+                            FIFOCostService,
+                            transaction
+                        });
 
                         if (totalCost > 0) {
                             const lines = [{
