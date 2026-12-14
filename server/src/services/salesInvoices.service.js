@@ -687,6 +687,7 @@ export default {
             // 4. Recreate Side Effects ONLY if status is 'approved'
             if (invoice.invoice_status === 'approved') {
                 console.log('Service: Status is approved, recreating side effects');
+                let fifoBatchesMap = new Map();
                 // --- Inventory Transactions ---
                 if (processedItems.length > 0) {
                     const FIFOCostService = (await import('./fifoCost.service.js')).default;
@@ -697,7 +698,6 @@ export default {
                         itemId: item.id
                     }));
 
-                    let fifoBatchesMap = new Map();
                     try {
                         const { itemCosts } = await FIFOCostService.calculateFIFOCostForItems(itemsForCost, transaction);
                         for (const itemCost of itemCosts) {
